@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+<meta name="apple-mobile-web-app-title" content="مذكّر"/>
+<meta name="theme-color" content="#7c5cfc"/>
+<link rel="manifest" href="./manifest.json"/>
+<link rel="apple-touch-icon" href="./icon-192.png"/>
+<title>مُذكِّر ذكي</title>
+<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;900&display=swap" rel="stylesheet"/>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+body{background:#0f0f13;font-family:'Cairo',sans-serif;direction:rtl;color:#e8e6f0;min-height:100vh;overscroll-behavior:none}
+:root{--accent:#7c5cfc;--accent-light:#a98bff;--card:#1a1a24;--muted:#7a7899;--danger:#ff4f6a;--success:#36d9a0;--warn:#f5a623;--border:rgba(124,92,252,0.18)}
+input,select,button{font-family:'Cairo',sans-serif;outline:none}
+::-webkit-scrollbar{width:4px}::-webkit-scrollbar-track{background:#1a1a24}::-webkit-scrollbar-thumb{background:#7c5cfc55;border-radius:10px}
+@keyframes fadeIn{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:translateY(0)}}
+@keyframes slideDown{from{opacity:0;transform:translateY(-16px)}to{opacity:1;transform:translateY(0)}}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:0.4}}
+@keyframes ring{0%,100%{transform:rotate(0)}10%,30%,50%,70%{transform:rotate(-15deg)}20%,40%,60%,80%{transform:rotate(15deg)}}
+@keyframes scaleIn{from{transform:scale(0.8);opacity:0}to{transform:scale(1);opacity:1}}
+.fade-in{animation:fadeIn 0.3s ease}
+.slide-down{animation:slideDown 0.3s ease}
+.pulse{animation:pulse 1.2s infinite;display:inline-block}
+.ring{animation:ring 0.8s ease}
+.task-card{transition:transform 0.18s,box-shadow 0.18s,opacity 0.18s}
+.task-card:active{transform:scale(0.98)}
+.btn{transition:all 0.18s;cursor:pointer;border:none}
+.btn:active{transform:scale(0.95)}
+.chip{transition:all 0.15s;cursor:pointer;border:none}
+.chip:active{transform:scale(0.95)}
+
+/* Modal overlay */
+.modal-overlay{position:fixed;inset:0;background:rgba(0,0,0,0.7);z-index:200;display:flex;align-items:flex-end;justify-content:center;backdrop-filter:blur(4px)}
+.modal-sheet{background:#1a1a24;border-radius:24px 24px 0 0;width:100%;max-width:600px;padding:24px 20px 40px;animation:scaleIn 0.25s ease;max-height:90vh;overflow-y:auto}
+.modal-handle{width:40px;height:4px;background:#3a3a55;border-radius:99px;margin:0 auto 20px}
+
+/* Install banner */
+.install-banner{background:linear-gradient(135deg,#1e1b3a,#1a1a2e);border:1px solid var(--accent);border-radius:16px;padding:16px;margin:16px;display:flex;align-items:center;gap:12;animation:slideDown 0.4s ease}
+
+/* Alarm ring overlay */
+.alarm-overlay{position:fixed;inset:0;background:rgba(15,15,19,0.95);z-index:500;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:20px}
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<script>
+// ── State ──────────────────────────────────────────────────────────────────
+const STORAGE_KEY = 'mudhakkir_tasks';
+const ICONS = {عمل:'💼',صحة:'💊',تسوق:'🛒',شخصي:'⭐',تعلم:'📚',أخرى:'📌'};
+const PCOL = {عالية:'#ff4f6a',متوسطة:'#f5a623',منخفضة:'#36d9a0'};
+
+function today(){return new Date().toISOString().split('T')[0]}
+function nowTime(){const d=new Date();return `${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`}
+function formatTime(t){if(!t)return '';const[h,m]=t.split(':');const hr=parseInt(h);return `${hr>12?hr-12:hr||12}:${m} ${hr>=12?'م':'ص'}`}
+
+function loadTasks(){
+  try{const s=localStorage.getItem(STORAGE_KEY);return s?JSON.parse(s):[
+    {id:1,text:'مراجعة التقرير الأسبوعي',category:'عمل',priority:'عالية',time:'09:00',done:false,date:today()},
+    {id:2,text:'شرب 8 أكواب ماء',category:'صحة',priority:'متوسطة',time:'08:00',done:false,date:today()},
+    {id:3,text:'قراءة 30 دقيقة',category:'تعلم',priority:'منخفضة',time:'21:00',done:false,date:today()},
+  ]}catch{return []}
+}
+function saveTasks(t){localStorage.setItem(STORAGE_KEY,JSON.stringify(t))}
+
+// ── App State ──────────────────────────────────────────────────────────────
+let state = {
+  tasks: loadTasks(),
+  filter: 'الكل',
+  showAdd: false,
+  showAI: false,
+  aiLoading: false,
+  aiSuggestions: [],
+  aiInput: '',
+  notif: null,
+  newTask: {text:'',category:'شخصي',priority:'متوسطة',time:'',date:today()},
+  alarmTask: null,
+  installPrompt: null,
+  showInstallBanner: false,
+  notifPermission: Notification.permission,
+};
+let notifTimer = null;
+let alarmCheckInterval = null;
+
+// ── PWA Setup ──────────────────────────────────────────────────────────────
+if('serviceWorker' in navigator){
+  navigator.serviceWorker.register('./sw.js').then(reg=>{
+    console.log('SW registered');
+  }).catch(console.warn);
+}
+
+window.addEventListener('beforeinstallprompt', e=>{
+  e.preventDefault();
+  state.installPrompt = e;
+  state.showInstallBanner = true;
+  render();
+});
+
+window.addEventListener('appinstalled',()=>{
+  state.showInstallBanner = false;
+  state.installPrompt = null;
+  render();
+  showNotif('🎉 تم تثبيت التطبيق بنجاح!');
+});
+
+// ── Alarm Check ────────────────────────────────────────────────────────────
+function startAlarmCheck(){
+  clearInterval(alarmCheckInterval);
+  alarmCheckInterval = setInterval(()=>{
+    const now = nowTime();
+    const todayStr = today();
+    state.tasks.forEach(task=>{
+      if(!task.done && task.time && task.date===todayStr && task.time===now){
+        triggerAlarm(task);
+      }
+    });
+  }, 30000); // check every 30s
+}
+startAlarmCheck();
+
+function triggerAlarm(task){
+  state.alarmTask = task;
+  render();
+  // Vibrate
+  if(navigator.vibrate) navigator.vibrate([500,200,500,200,500]);
+  // Notification
+  if(Notification.permission==='granted'){
+    new Notification(`⏰ ${task.text}`,{
+      body:`${ICONS[task.category]} ${task.category} · أولوية ${task.priority}`,
+      icon:'./icon-192.png',dir:'rtl',lang:'ar',
+      vibrate:[200,100,200],tag:'alarm-'+task.id
+    });
+  }
+}
+
+// ── Helpers ────────────────────────────────────────────────────────────────
+function showNotif(msg, type='success'){
+  state.notif={msg,type};
+  render();
+  clearTimeout(notifTimer);
+  notifTimer=setTimeout(()=>{state.notif=null;render();},3000);
+}
+
+async function requestNotifPermission(){
+  const perm = await Notification.requestPermission();
+  state.notifPermission = perm;
+  if(perm==='granted') showNotif('🔔 تم تفعيل الإشعارات!');
+  render();
+}
+
+async function installApp(){
+  if(!state.installPrompt) return;
+  state.installPrompt.prompt();
+  const result = await state.installPrompt.userChoice;
+  if(result.outcome==='accepted'){
+    state.showInstallBanner=false;
+    state.installPrompt=null;
+    render();
+  }
+}
+
+function addTask(){
+  if(!state.newTask.text.trim()) return;
+  const task={...state.newTask, id:Date.now(), done:false};
+  state.tasks=[...state.tasks, task];
+  saveTasks(state.tasks);
+  state.newTask={text:'',category:'شخصي',priority:'متوسطة',time:'',date:today()};
+  state.showAdd=false;
+  render();
+  showNotif('✅ تمت إضافة المهمة');
+}
+
+function toggleDone(id){
+  state.tasks=state.tasks.map(t=>t.id===id?{...t,done:!t.done}:t);
+  saveTasks(state.tasks);
+  render();
+}
+
+function deleteTask(id){
+  state.tasks=state.tasks.filter(t=>t.id!==id);
+  saveTasks(state.tasks);
+  render();
+  showNotif('🗑️ تم حذف المهمة','danger');
+}
+
+function dismissAlarm(){
+  if(state.alarmTask){
+    toggleDone(state.alarmTask.id);
+    state.alarmTask=null;
+    render();
+  }
+}
+
+function snoozeAlarm(){
+  state.alarmTask=null;
+  render();
+  showNotif('⏰ تم تأجيل التذكير 5 دقائق','warn');
+  setTimeout(()=>{
+    if(state.alarmTask===null){
+      const t=state.tasks.find(x=>x.id===state.alarmTask?.id);
+      if(t) triggerAlarm(t);
+    }
+  },300000);
+}
+
+async function getAI(){
+  state.aiLoading=true; state.aiSuggestions=[]; render();
+  try{
+    const existing=state.tasks.map(t=>t.text).join('، ');
+    const prompt=state.aiInput
+      ?`أنا أريد تذكيرات عن: "${state.aiInput}". اقترح لي 4 مهام تذكير مفيدة وعملية باللغة العربية.`
+      :`اقترح لي 4 مهام تذكير يومية مفيدة باللغة العربية. المهام الموجودة: ${existing||'لا يوجد'}.`;
+    const res=await fetch('https://api.anthropic.com/v1/messages',{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({
+        model:'claude-sonnet-4-20250514',max_tokens:1000,
+        system:'أنت مساعد تنظيم المهام. رد فقط بـ JSON صالح بدون أي نص إضافي أو backticks. الشكل: [{"text":"...","category":"عمل|صحة|تسوق|شخصي|تعلم|أخرى","priority":"عالية|متوسطة|منخفضة","time":"HH:MM"}]',
+        messages:[{role:'user',content:prompt}]
+      })
+    });
+    const data=await res.json();
+    const raw=data.content?.map(i=>i.text||'').join('')||'[]';
+    const clean=raw.replace(/```json|```/g,'').trim();
+    state.aiSuggestions=JSON.parse(clean);
+  }catch(e){showNotif('خطأ في الاتصال بالذكاء الاصطناعي','danger')}
+  state.aiLoading=false; render();
+}
+
+function addSuggestion(s){
+  const task={...s,id:Date.now(),done:false,date:today()};
+  state.tasks=[...state.tasks,task];
+  saveTasks(state.tasks);
+  state.aiSuggestions=state.aiSuggestions.filter(x=>x!==s);
+  render();
+  showNotif('✅ تمت إضافة الاقتراح');
+}
+
+// ── Render ─────────────────────────────────────────────────────────────────
+function render(){
+  const root=document.getElementById('root');
+  const {tasks,filter,showAdd,showAI,aiLoading,aiSuggestions,aiInput,notif,newTask,alarmTask,showInstallBanner,notifPermission}=state;
+
+  const done=tasks.filter(t=>t.done).length;
+  const total=tasks.length;
+  const percent=total?Math.round((done/total)*100):0;
+
+  const filtered=filter==='الكل'?tasks
+    :filter==='مكتملة'?tasks.filter(t=>t.done)
+    :filter==='قيد التنفيذ'?tasks.filter(t=>!t.done)
+    :tasks.filter(t=>t.category===filter);
+
+  const iS=(o)=>Object.entries(o).map(([k,v])=>`${k}:${v}`).join(';');
+
+  root.innerHTML=`
+  <!-- Notif -->
+  ${notif?`<div class="slide-down" style="${iS({position:'fixed',top:'20px',left:'50%',transform:'translateX(-50%)',zIndex:999,
+    background:notif.type==='danger'?'#ff4f6a':notif.type==='warn'?'#f5a623':'#36d9a0',
+    color:'#fff',borderRadius:'12px',padding:'12px 24px',fontWeight:700,fontSize:'15px',
+    boxShadow:'0 4px 24px rgba(0,0,0,0.5)',pointerEvents:'none',whiteSpace:'nowrap'})}">${notif.msg}</div>`:''}
+
+  <!-- Alarm Overlay -->
+  ${alarmTask?`<div class="alarm-overlay">
+    <div style="font-size:80px;animation:ring 0.8s ease infinite">🔔</div>
+    <div style="font-size:24px;font-weight:900;text-align:center;color:#a98bff">وقت المهمة!</div>
+    <div style="font-size:18px;font-weight:700;text-align:center;max-width:280px">${alarmTask.text}</div>
+    <div style="color:#7a7899;font-size:14px">${ICONS[alarmTask.category]} ${alarmTask.category} · ${formatTime(alarmTask.time)}</div>
+    <div style="display:flex;gap:12px;margin-top:10px">
+      <button class="btn" onclick="snoozeAlarm()" style="background:#2a2a3a;color:#a98bff;border-radius:14px;padding:14px 24px;font-size:15px;font-family:Cairo,sans-serif;font-weight:700">⏰ تأجيل 5د</button>
+      <button class="btn" onclick="dismissAlarm()" style="background:#7c5cfc;color:#fff;border-radius:14px;padding:14px 28px;font-size:15px;font-family:Cairo,sans-serif;font-weight:700">✓ تم!</button>
+    </div>
+  </div>`:''}
+
+  <!-- Header -->
+  <div style="background:linear-gradient(135deg,#1a1a2e,#16213e);border-bottom:1px solid rgba(124,92,252,0.18);padding:env(safe-area-inset-top,24px) 16px 18px;position:sticky;top:0;z-index:100">
+    <div style="max-width:600px;margin:0 auto">
+
+      <!-- Install Banner -->
+      ${showInstallBanner?`<div style="background:linear-gradient(135deg,#1e1b3a,#2a1f4e);border:1px solid #7c5cfc;border-radius:14px;padding:12px 14px;margin-bottom:14px;display:flex;align-items:center;gap:10px">
+        <span style="font-size:24px">📲</span>
+        <div style="flex:1">
+          <div style="font-weight:700;font-size:14px">ثبّت التطبيق على هاتفك</div>
+          <div style="font-size:12px;color:#7a7899">يعمل بدون إنترنت!</div>
+        </div>
+        <button class="btn" onclick="installApp()" style="background:#7c5cfc;color:#fff;border-radius:10px;padding:8px 16px;font-size:13px;font-family:Cairo,sans-serif;font-weight:700">تثبيت</button>
+        <button class="btn" onclick="state.showInstallBanner=false;render()" style="background:transparent;color:#7a7899;border-radius:8px;padding:8px;font-size:16px">✕</button>
+      </div>`:''}
+
+      <!-- Notif Permission -->
+      ${notifPermission!=='granted'?`<div style="background:rgba(124,92,252,0.1);border:1px solid rgba(124,92,252,0.3);border-radius:12px;padding:10px 14px;margin-bottom:14px;display:flex;align-items:center;gap:10px">
+        <span>🔔</span>
+        <div style="flex:1;font-size:13px">فعّل الإشعارات للتذكيرات</div>
+        <button class="btn" onclick="requestNotifPermission()" style="background:#7c5cfc;color:#fff;border-radius:8px;padding:6px 14px;font-size:12px;font-family:Cairo,sans-serif;font-weight:700">تفعيل</button>
+      </div>`:''}
+
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px">
+        <div>
+          <h1 style="font-size:24px;font-weight:900;background:linear-gradient(90deg,#a98bff,#e0d7ff);-webkit-background-clip:text;-webkit-text-fill-color:transparent">مُذكِّر ذكي</h1>
+          <p style="color:#7a7899;font-size:12px;margin-top:2px">${new Date().toLocaleDateString('ar-SA',{weekday:'long',year:'numeric',month:'long',day:'numeric'})}</p>
+        </div>
+        <button class="btn" onclick="state.showAI=!state.showAI;render()" style="background:${showAI?'#7c5cfc':'transparent'};border:1.5px solid #7c5cfc;color:${showAI?'#fff':'#a98bff'};border-radius:12px;padding:8px 14px;font-size:13px;font-family:Cairo,sans-serif;font-weight:700">🤖 AI</button>
+      </div>
+      <div style="background:#1a1a24;border-radius:14px;padding:14px 16px;border:1px solid rgba(124,92,252,0.18)">
+        <div style="display:flex;justify-content:space-between;margin-bottom:8px;font-size:13px">
+          <span style="color:#7a7899">التقدم اليومي</span>
+          <span style="color:#a98bff;font-weight:700">${done}/${total} مهمة</span>
+        </div>
+        <div style="background:#2a2a3a;border-radius:99px;height:8px;overflow:hidden">
+          <div style="width:${percent}%;height:100%;background:linear-gradient(90deg,#7c5cfc,#a98bff);border-radius:99px;transition:width 0.5s ease"></div>
+        </div>
+        <div style="text-align:left;margin-top:4px;font-size:11px;color:#7a7899">${percent}%</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Body -->
+  <div style="max-width:600px;margin:0 auto;padding:16px 14px 120px">
+
+    <!-- AI Panel -->
+    ${showAI?`<div class="fade-in" style="background:linear-gradient(135deg,#1e1b3a,#1a1a2e);border:1px solid rgba(124,92,252,0.35);border-radius:18px;padding:18px;margin-bottom:18px">
+      <div style="font-size:15px;font-weight:700;margin-bottom:14px;color:#a98bff">✨ اقتراحات بالذكاء الاصطناعي</div>
+      <div style="display:flex;gap:10px;margin-bottom:12px">
+        <input id="ai-input" value="${aiInput}" placeholder="موضوع... مثل: لياقة، عمل، طبخ"
+          style="flex:1;background:#0f0f18;border:1.5px solid rgba(124,92,252,0.25);border-radius:10px;padding:10px 13px;color:#e8e6f0;font-size:14px;font-family:Cairo,sans-serif"
+          oninput="state.aiInput=this.value" onkeydown="if(event.key==='Enter')getAI()"/>
+        <button class="btn" onclick="getAI()" ${aiLoading?'disabled':''} style="background:#7c5cfc;border-radius:10px;padding:10px 16px;color:#fff;font-size:14px;font-family:Cairo,sans-serif;font-weight:700;min-width:72px">
+          ${aiLoading?'<span class="pulse">⏳</span>':'اقترح'}
+        </button>
+      </div>
+      ${aiLoading?`<div style="text-align:center;color:#7a7899;padding:20px 0;font-size:14px"><span class="pulse">🤖 يفكر...</span></div>`:''}
+      ${aiSuggestions.map((s,i)=>`
+        <div class="fade-in task-card" style="background:#1a1a24;border-radius:12px;padding:13px 14px;border:1px solid rgba(124,92,252,0.18);display:flex;align-items:center;gap:12px;margin-bottom:10px">
+          <div style="flex:1">
+            <div style="font-size:14px;font-weight:600;margin-bottom:4px">${ICONS[s.category]||'📌'} ${s.text}</div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <span style="font-size:11px;color:${PCOL[s.priority]};background:${PCOL[s.priority]}22;padding:2px 8px;border-radius:99px;font-weight:700">${s.priority}</span>
+              <span style="font-size:11px;color:#7a7899">${s.category}</span>
+              ${s.time?`<span style="font-size:11px;color:#7a7899">⏰ ${formatTime(s.time)}</span>`:''}
+            </div>
+          </div>
+          <button class="btn" onclick="addSuggestion(state.aiSuggestions[${i}])" style="background:#7c5cfc;border-radius:8px;width:34px;height:34px;font-size:18px;color:#fff;flex-shrink:0">+</button>
+        </div>`).join('')}
+    </div>`:''}
+
+    <!-- Filters -->
+    <div style="display:flex;gap:8px;overflow-x:auto;padding-bottom:4px;margin-bottom:16px;scrollbar-width:none">
+      ${['الكل','قيد التنفيذ','مكتملة',...Object.keys(ICONS)].map(f=>`
+        <button class="chip" onclick="state.filter='${f}';render()" style="background:${filter===f?'#7c5cfc':'#1a1a24'};border:1.5px solid ${filter===f?'#7c5cfc':'rgba(124,92,252,0.18)'};color:${filter===f?'#fff':'#7a7899'};border-radius:99px;padding:7px 15px;font-size:13px;font-family:Cairo,sans-serif;white-space:nowrap;font-weight:${filter===f?700:400}">
+          ${ICONS[f]?`${ICONS[f]} ${f}`:f}
+        </button>`).join('')}
+    </div>
+
+    <!-- Tasks -->
+    <div style="display:flex;flex-direction:column;gap:11px">
+      ${filtered.length===0?`<div style="text-align:center;color:#7a7899;padding:40px 0;font-size:15px">لا توجد مهام هنا بعد 😌</div>`:''}
+      ${filtered.map(task=>`
+        <div class="task-card fade-in" style="background:${task.done?'rgba(26,26,36,0.5)':'#1a1a24'};border:1px solid ${task.done?'#ffffff11':'rgba(124,92,252,0.18)'};border-radius:16px;padding:15px 16px;display:flex;align-items:center;gap:13px;opacity:${task.done?0.6:1}">
+          <button class="btn" onclick="toggleDone(${task.id})" style="width:28px;height:28px;border-radius:8px;border:2px solid ${task.done?'#7c5cfc':'#3a3a55'};background:${task.done?'#7c5cfc':'transparent'};flex-shrink:0;font-size:14px;color:#fff;display:flex;align-items:center;justify-content:center">
+            ${task.done?'✓':''}
+          </button>
+          <div style="flex:1;min-width:0">
+            <div style="font-size:15px;font-weight:600;text-decoration:${task.done?'line-through':'none'};color:${task.done?'#7a7899':'#e8e6f0'};margin-bottom:5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+              ${ICONS[task.category]} ${task.text}
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <span style="font-size:11px;color:${PCOL[task.priority]};background:${PCOL[task.priority]}22;padding:2px 8px;border-radius:99px;font-weight:700">${task.priority}</span>
+              <span style="font-size:11px;color:#7a7899">${task.category}</span>
+              ${task.time?`<span style="font-size:11px;color:#7a7899">⏰ ${formatTime(task.time)}</span>`:''}
+            </div>
+          </div>
+          <button class="btn" onclick="deleteTask(${task.id})" style="background:transparent;color:#ff4f6a55;font-size:18px;padding:4px 6px;border-radius:8px" onmouseenter="this.style.color='#ff4f6a'" onmouseleave="this.style.color='#ff4f6a55'">🗑</button>
+        </div>`).join('')}
+    </div>
+
+    <!-- Add Task Panel -->
+    ${showAdd?`<div class="fade-in" style="background:#1a1a24;border:1px solid rgba(124,92,252,0.35);border-radius:18px;padding:20px;margin-top:18px">
+      <div style="font-size:16px;font-weight:700;margin-bottom:16px;color:#a98bff">➕ مهمة جديدة</div>
+      <div style="display:flex;flex-direction:column;gap:12px">
+        <input id="task-text" value="${newTask.text}" placeholder="نص المهمة..."
+          style="background:#0f0f18;border:1.5px solid rgba(124,92,252,0.25);border-radius:10px;padding:12px 14px;color:#e8e6f0;font-size:14px;font-family:Cairo,sans-serif"
+          oninput="state.newTask.text=this.value"/>
+        <div style="display:flex;gap:10px">
+          <select onchange="state.newTask.category=this.value" style="flex:1;background:#0f0f18;border:1.5px solid rgba(124,92,252,0.25);border-radius:10px;padding:10px 12px;color:#e8e6f0;font-size:13px">
+            ${Object.keys(ICONS).map(c=>`<option ${newTask.category===c?'selected':''}>${c}</option>`).join('')}
+          </select>
+          <select onchange="state.newTask.priority=this.value" style="flex:1;background:#0f0f18;border:1.5px solid rgba(124,92,252,0.25);border-radius:10px;padding:10px 12px;color:#e8e6f0;font-size:13px">
+            ${['عالية','متوسطة','منخفضة'].map(p=>`<option ${newTask.priority===p?'selected':''}>${p}</option>`).join('')}
+          </select>
+        </div>
+        <div style="display:flex;gap:10px">
+          <input type="time" value="${newTask.time}" onchange="state.newTask.time=this.value"
+            style="flex:1;background:#0f0f18;border:1.5px solid rgba(124,92,252,0.25);border-radius:10px;padding:10px 12px;color:#e8e6f0;font-size:13px"/>
+          <input type="date" value="${newTask.date}" onchange="state.newTask.date=this.value"
+            style="flex:1;background:#0f0f18;border:1.5px solid rgba(124,92,252,0.25);border-radius:10px;padding:10px 12px;color:#e8e6f0;font-size:13px"/>
+        </div>
+        <div style="display:flex;gap:10px">
+          <button class="btn" onclick="addTask()" style="flex:1;background:#7c5cfc;border-radius:12px;padding:13px;color:#fff;font-size:15px;font-family:Cairo,sans-serif;font-weight:700">إضافة المهمة</button>
+          <button class="btn" onclick="state.showAdd=false;render()" style="background:transparent;border:1.5px solid rgba(124,92,252,0.25);border-radius:12px;padding:13px 18px;color:#7a7899;font-size:14px;font-family:Cairo,sans-serif">إلغاء</button>
+        </div>
+      </div>
+    </div>`:''}
+  </div>
+
+  <!-- FAB -->
+  ${!showAdd?`<button class="btn" onclick="state.showAdd=true;render()" style="position:fixed;bottom:28px;left:50%;transform:translateX(-50%);background:linear-gradient(135deg,#7c5cfc,#9b6fff);border-radius:99px;padding:15px 34px;color:#fff;font-size:16px;font-family:Cairo,sans-serif;font-weight:700;box-shadow:0 6px 28px rgba(124,92,252,0.5);z-index:150">
+    ＋ مهمة جديدة
+  </button>`:''}
+  `;
+}
+
+render();
+</script>
+</body>
+</html>
